@@ -357,6 +357,14 @@ def classify(t, v):
         # Still rising through the end: a sustained rise.
         onset = crossing_onset(ct, cy, k, l_pre, l_pre + l, thresh, sigma,
                                quadratic=True)
+        # A slow rise's threshold crossing lands days late; refit the
+        # whole rise shape to pull the onset back to where the trend
+        # actually began.  Falls back to the crossing estimate when
+        # the shape fit cannot be trusted.
+        anchor = baseline_anchor(ct, cy, k, l_pre, thresh, sigma)
+        refined = rise_onset(ct, cy, l_pre, thresh, sigma, anchor, onset)
+        if refined is not None:
+            onset = refined
         return ("sustained_rise", onset)
     if (e >= thresh or l >= thresh) and frac >= 0.4 and step_persistent(ct, cy, k, l_pre, thresh):
         # A persistent higher plateau: a step.
@@ -557,6 +565,117 @@ def _quad_fit_root(ts, ys, target, t_lo, t_hi):
         if t_lo - 1e-9 <= t <= t_hi + 1e-9:
             return t
     return None
+
+
+def _solve3(A, b):
+    """Solve a 3x3 linear system by Gaussian elimination; None if singular."""
+    A = [row[:] for row in A]
+    b = b[:]
+    for col in range(3):
+        piv = max(range(col, 3), key=lambda r: abs(A[r][col]))
+        if abs(A[piv][col]) < 1e-12:
+            return None
+        A[col], A[piv] = A[piv], A[col]
+        b[col], b[piv] = b[piv], b[col]
+        for r in range(col + 1, 3):
+            f = A[r][col] / A[col][col]
+            for cc in range(col, 3):
+                A[r][cc] -= f * A[col][cc]
+            b[r] -= f * b[col]
+    x = [0.0] * 3
+    for r in (2, 1, 0):
+        x[r] = (b[r] - sum(A[r][cc] * x[cc] for cc in range(r + 1, 3))) / A[r][r]
+    return x
+
+
+def rise_onset(ct, cy, l_pre, thresh, sigma, anchor, t_ref):
+    """Onset of a sustained rise from a continuous two-line fit.
+
+    A slow rise stays inside the level threshold for days after it
+    starts, so a threshold crossing lands late.  Instead, fit the
+    smoothed series around the crossing with two straight lines that
+    meet at the onset T: one for the baseline before T, one for the
+    rise after T.  The breakpoint T that minimises the total squared
+    error is the onset.  A straight post line cannot hug the baseline
+    for weeks and then bend up (which is what let an unconstrained
+    curve run far too early), and the free pre slope absorbs a slowly
+    wandering baseline instead of mistaking its wander for the rise.
+    Candidates run from 25 days before the baseline anchor up to the
+    reference onset, so the estimate can move earlier but never far
+    early; the post slope must exceed the pre slope and rise clearly
+    above the baseline, or the fit is not trusted.  The move itself
+    is capped by the crossing lag the rise's own early slope implies:
+    a fast rise crosses the level threshold almost at its onset, so
+    a fit that wants to move far back from the crossing is fitting
+    baseline wobble, not the rise, and is rejected outright.
+    """
+    n = len(ct)
+    if n < 12 or anchor <= 0:
+        return None
+    sm = [median(cy[max(0, i - 1):i + 2]) for i in range(n)]
+    lo = max(ct[0], t_ref - 45.0)
+    hi = min(ct[-1], t_ref + 25.0)
+    idx = [i for i in range(n) if lo <= ct[i] <= hi]
+    if len(idx) < 12:
+        return None
+    idx = cap_sample(idx, 200)
+    cands = [ct[i] for i in idx if ct[anchor] - 25.0 <= ct[i] <= t_ref]
+    if not cands:
+        return None
+    cands = cap_sample(cands, 40)
+    pts = [(ct[i], sm[i]) for i in idx]
+    best = None  # (sse, T)
+    for T in cands:
+        pre = [(t, y) for t, y in pts if t < T]
+        post = [(t, y) for t, y in pts if t >= T]
+        if len(pre) < 4 or len(post) < 5:
+            continue
+        # Continuous two-line model: y = c + b1*(t-T) before T,
+        # y = c + b2*(t-T) after T.  Normal equations for (c, b1, b2).
+        S = [[0.0] * 3 for _ in range(3)]
+        R = [0.0] * 3
+        for t, y in pts:
+            u = t - T
+            basis = (1.0, u if u < 0 else 0.0, u if u >= 0 else 0.0)
+            for r in range(3):
+                R[r] += basis[r] * y
+                for c in range(3):
+                    S[r][c] += basis[r] * basis[c]
+        sol = _solve3(S, R)
+        if sol is None:
+            continue
+        c, b1, b2 = sol
+        if b2 <= b1 or b2 <= 0:
+            continue
+        if b2 * (pts[-1][0] - T) < 0.5 * thresh:
+            continue
+        sse = 0.0
+        for t, y in pts:
+            u = t - T
+            fit = c + (b1 if u < 0 else b2) * u
+            sse += (y - fit) * (y - fit)
+        if best is None or sse < best[0]:
+            best = (sse, T)
+    if best is None:
+        return None
+    # Cap the move by the crossing lag the rise's own early slope
+    # implies.  The series needs low/slope days to climb from the
+    # baseline to the crossing threshold, so a genuine onset sits at
+    # most that lag plus the checker's tolerance before the crossing;
+    # a fit that wants to go further back is fitting baseline wobble.
+    early = [(ct[i], sm[i]) for i in idx
+             if t_ref <= ct[i] <= t_ref + 15.0]
+    if len(early) >= 3:
+        early = cap_sample(early, 60)
+        slope_early = theil_sen_slope([p[0] for p in early],
+                                      [p[1] for p in early])
+    else:
+        slope_early = 0.0
+    lag = max(0.03, 2.0 * sigma) / max(slope_early, 0.001)
+    cap = min(12.0, lag + 4.0)
+    if t_ref - best[1] > cap:
+        return None
+    return best[1]
 
 
 def crossing_onset(ct, cy, k, l_pre, l_post, thresh, sigma, quadratic=False):
