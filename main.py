@@ -588,6 +588,81 @@ def _solve3(A, b):
     return x
 
 
+def _solve4(A, b):
+    """Solve a 4x4 linear system by Gaussian elimination; None if singular."""
+    A = [row[:] for row in A]
+    b = b[:]
+    for col in range(4):
+        piv = max(range(col, 4), key=lambda r: abs(A[r][col]))
+        if abs(A[piv][col]) < 1e-12:
+            return None
+        A[col], A[piv] = A[piv], A[col]
+        b[col], b[piv] = b[piv], b[col]
+        for r in range(col + 1, 4):
+            f = A[r][col] / A[col][col]
+            for cc in range(col, 4):
+                A[r][cc] -= f * A[col][cc]
+            b[r] -= f * b[col]
+    x = [0.0] * 4
+    for r in (3, 2, 1, 0):
+        x[r] = (b[r] - sum(A[r][cc] * x[cc] for cc in range(r + 1, 4))) / A[r][r]
+    return x
+
+
+def _quad_lag(b2, q, low):
+    """Days for a curve b2*u + q*u^2 (u >= 0) to climb `low` dex.
+
+    For a straight rise (q ~ 0) this is low/b2; for an accelerating
+    rise the small early slope makes the lag long, which is exactly
+    the case where a threshold crossing lands far after the onset.
+    None when the curve never climbs (b2 and q both ~0)."""
+    if q > 1e-9:
+        disc = b2 * b2 + 4.0 * q * low
+        if disc < 0:
+            return None
+        u = (-b2 + math.sqrt(disc)) / (2.0 * q)
+        return u if u >= 0 else None
+    if b2 > 1e-9:
+        return low / b2
+    return None
+
+
+def _quad_fit(pts, T, thresh):
+    """Continuous line+quadratic-post fit at breakpoint T.
+
+    y = c + b1*u before T, y = c + b2*u + q*u^2 after T (u = t - T).
+    Returns (sse, b2, q) or None when the fit is singular or fails the
+    guards (post slope and curvature non-negative, and the post
+    segment rising clearly above the baseline)."""
+    S4 = [[0.0] * 4 for _ in range(4)]
+    R4 = [0.0] * 4
+    for t, y in pts:
+        u = t - T
+        basis = (1.0,
+                 u if u < 0 else 0.0,
+                 u if u >= 0 else 0.0,
+                 u * u if u >= 0 else 0.0)
+        for r in range(4):
+            R4[r] += basis[r] * y
+            for cc in range(4):
+                S4[r][cc] += basis[r] * basis[cc]
+    sol = _solve4(S4, R4)
+    if sol is None:
+        return None
+    c4, b1q, b2q, q = sol
+    if b2q < 0 or q < 0:
+        return None
+    span = pts[-1][0] - T
+    if b2q * span + q * span * span < 0.5 * thresh:
+        return None
+    sse = 0.0
+    for t, y in pts:
+        u = t - T
+        fit = c4 + (b1q * u if u < 0 else b2q * u + q * u * u)
+        sse += (y - fit) * (y - fit)
+    return sse, b2q, q
+
+
 def rise_onset(ct, cy, l_pre, thresh, sigma, anchor, t_ref):
     """Onset of a sustained rise from a continuous two-line fit.
 
@@ -608,6 +683,25 @@ def rise_onset(ct, cy, l_pre, thresh, sigma, anchor, t_ref):
     a fast rise crosses the level threshold almost at its onset, so
     a fit that wants to move far back from the crossing is fitting
     baseline wobble, not the rise, and is rejected outright.
+
+    Round 2: a straight post line cannot follow an accelerating rise,
+    so for a slow-start convex rise the two-line fit prefers a late
+    breakpoint and lets the free pre slope absorb the slow start.
+    A second model is fitted on a uniform 1-day grid over the same
+    range with a quadratic post segment (y = c + b2*u + q*u^2 after
+    T, q >= 0), which can hug a convex rise from its true onset and
+    can land inside a sampling gap instead of only on a reading
+    time.  The quadratic model only wins when it clearly beats the
+    two-line fit (SSE at most 85% of it): a quadratic that merely
+    ties is fitting baseline wobble, and the two-line answer stands.
+    Among near-optimal quadratic fits the centroid is taken, since
+    the SSE valley of a slow rise is flat and wide and any single
+    point in it is fragile, while the middle of the valley is the
+    estimate the data actually supports; and the move is capped by
+    the lag the fitted curve at the centroid itself implies (a slow
+    early slope means a long lag, so the cap stays honest for
+    accelerating rises instead of using the steeper slope measured
+    after the crossing).
     """
     n = len(ct)
     if n < 12 or anchor <= 0:
@@ -658,6 +752,43 @@ def rise_onset(ct, cy, l_pre, thresh, sigma, anchor, t_ref):
             best = (sse, T)
     if best is None:
         return None
+    # Quadratic-post model on a uniform 1-day grid over the same
+    # candidate range, so the breakpoint can land inside a sampling
+    # gap instead of only on a reading time.  The quadratic only
+    # wins when it clearly beats the two-line fit (SSE at most 85%
+    # of it): a quadratic that merely ties is fitting baseline
+    # wobble, and the two-line answer stands.  Among near-optimal
+    # quadratic fits (within 10% of the best) the centroid is taken:
+    # the SSE valley of a slow rise is flat and wide, so any single
+    # point in it is fragile, while the middle of the valley is the
+    # estimate the data actually supports.  The move is capped by
+    # the lag the fitted curve at the centroid itself implies (a
+    # slow early slope means a long lag, so the cap stays honest
+    # for accelerating rises instead of using the steeper slope
+    # measured after the crossing).
+    quad = []
+    Tg = math.ceil(ct[anchor] - 25.0)
+    while Tg <= t_ref:
+        pre_n = sum(1 for tt, _ in pts if tt < Tg)
+        post_n = sum(1 for tt, _ in pts if tt >= Tg)
+        if pre_n >= 4 and post_n >= 5:
+            r = _quad_fit(pts, Tg, thresh)
+            if r is not None:
+                quad.append((r[0], float(Tg), r[1], r[2]))
+        Tg += 1.0
+    if quad:
+        qmin = min(q[0] for q in quad)
+        if qmin <= 0.85 * best[0]:
+            near = [q for q in quad if q[0] <= 1.10 * qmin]
+            tq = sum(q[1] for q in near) / len(near)
+            refit = _quad_fit(pts, tq, thresh)
+            if refit is not None:
+                _, b2q, qq = refit
+                low = max(0.03, 2.0 * sigma)
+                lag_q = _quad_lag(b2q, qq, low)
+                cap_q = min(12.0, lag_q + 4.0) if lag_q is not None else 12.0
+                if t_ref - tq <= cap_q:
+                    return tq
     # Cap the move by the crossing lag the rise's own early slope
     # implies.  The series needs low/slope days to climb from the
     # baseline to the crossing threshold, so a genuine onset sits at
