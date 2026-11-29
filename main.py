@@ -877,8 +877,18 @@ def crossing_onset(ct, cy, k, l_pre, l_post, thresh, sigma, quadratic=False):
                 j1 = min(len(cy), i + 5)
                 root = _quad_fit_root(ct[j0:j1], sm[j0:j1], l_pre,
                                       max(ct[0], ct[anchor] - 5.0), ct[i])
-                if root is not None:
+                if root is not None and ct[i] - root <= 20.0:
                     return root
+                # A quadratic root far before the first low-threshold
+                # crossing means the fit window was mostly flat
+                # baseline (degenerate split on a slow linear rise):
+                # the root is the baseline's own wobble, not the
+                # onset.  Fall through to the linear lag path, whose
+                # later t_ref lets rise_onset search around the true
+                # onset.  A genuine root sits within ~15 days of the
+                # crossing (anchor ~5 days before it, slowest rises
+                # take ~10 days to clear the low threshold), so the
+                # 20-day bound only bites pathological cases.
             j0 = max(0, i - 1)
             j1 = min(len(cy) - 1, i + 2)
             slope = 0.0
