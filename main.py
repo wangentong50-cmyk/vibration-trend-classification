@@ -32,6 +32,19 @@ LABELS = (
     "insufficient_data",
 )
 
+# Longest a rise_onset fit may move the onset back from the first
+# low-threshold crossing, in days.  The move is also capped by the
+# lag the fitted curve itself implies (lag + 4 days); this ceiling
+# only bites when the fitted early slope is so slow that the implied
+# lag exceeds it.  It was 12 days, which rejected a genuine move of
+# 12.04 days on the slowest accelerating rise in the probe set
+# (initial slope 0.003 dex/day, onset 45, crossing 56): the
+# quadratic fit had the onset right (44.0) but the ceiling threw it
+# away.  15 days keeps ~3 days of headroom over the slowest genuine
+# move observed while still bounding pathological fits; a sweep over
+# 13/14/15/20/no-ceiling changed nothing else in any suite.
+RISE_MOVE_CAP_DAYS = 15.0
+
 
 def median(xs):
     s = sorted(xs)
@@ -786,7 +799,7 @@ def rise_onset(ct, cy, l_pre, thresh, sigma, anchor, t_ref):
                 _, b2q, qq = refit
                 low = max(0.03, 2.0 * sigma)
                 lag_q = _quad_lag(b2q, qq, low)
-                cap_q = min(12.0, lag_q + 4.0) if lag_q is not None else 12.0
+                cap_q = min(RISE_MOVE_CAP_DAYS, lag_q + 4.0) if lag_q is not None else RISE_MOVE_CAP_DAYS
                 if t_ref - tq <= cap_q:
                     return tq
     # Cap the move by the crossing lag the rise's own early slope
@@ -803,7 +816,7 @@ def rise_onset(ct, cy, l_pre, thresh, sigma, anchor, t_ref):
     else:
         slope_early = 0.0
     lag = max(0.03, 2.0 * sigma) / max(slope_early, 0.001)
-    cap = min(12.0, lag + 4.0)
+    cap = min(RISE_MOVE_CAP_DAYS, lag + 4.0)
     if t_ref - best[1] > cap:
         return None
     return best[1]
