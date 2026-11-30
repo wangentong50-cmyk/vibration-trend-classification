@@ -1,14 +1,13 @@
-import json,os
-from math import*
+import json,os,math
+from statistics import median as M
 I='insufficient_data'
-def M(a):s=sorted(a);n=len(s);m=n//2;return s[m]if n%2 else(s[m-1]+s[m])/2
-def Q(a,p):s=sorted(a);return s[int(p*(len(s)-1))]if s else 0
+def Q(a,p):s=sorted(a);return s[int(p*~-len(s))]if s else 0
 L=lambda a:Q(a,.7)
 B2=lambda u:(1,min(u,0),max(u,0))
 B3=lambda u:(1,max(u,0),max(u,0)**2)
 B4=lambda u:(1,min(u,0),max(u,0),max(u,0)**2)
-def S(y):return [M(y[max(0,i-1):i+2])for i in range(len(y))]
-def D(q):return Q(q,.75)-Q(q,.25)if len(q)>=6 else 0
+S=lambda y:[M(y[max(0,i-1):i+2])for i in range(len(y))]
+D=lambda q:Q(q,.75)-Q(q,.25)if len(q)>=6 else 0
 def F(v,t):
  n=len(v)
  if n<3:return [1]*n
@@ -18,7 +17,7 @@ def F(v,t):
   if e<.15 and M(u)>2.5*e:return z
   if r>3 and len(d)<.4*n and e<.5*M(u):
    if t:
-    a=[t[j]for j in range(n)if v[j]<=h];b=[t[j]for j in range(n)if v[j]>h]
+    a=[x for x,y in zip(t,v)if y<=h];b=[x for x,y in zip(t,v)if y>h]
     if a and b and(max(a)<min(b)or min(a)>max(b)):continue
    return z
  return [1]*n
@@ -42,7 +41,7 @@ def V(A,b):
  x=[0]*n
  for r in range(n-1,-1,-1):x[r]=(A[r][n]-sum(A[r][k]*x[k] for k in range(r+1,n)))/A[r][r]
  return x
-def H(t,y):return(y[-1]-y[0])/(t[-1]-t[0])if t[-1]>t[0]else 0
+H=lambda t,y:(y[-1]-y[0])/(t[-1]-t[0])if t[-1]>t[0]else 0
 def J(pt,T,bs):
  n=len(bs(0.));B=[bs(t-T)for t,y in pt]
  S=[[sum(b[r]*b[c]for b in B)for c in range(n)]for r in range(n)];Rr=[sum(b[r]*y for b,(t,y)in zip(B,pt))for r in range(n)]
@@ -51,8 +50,8 @@ def J(pt,T,bs):
  return sum((y-sum(x[k]*bs(t-T)[k] for k in range(n)))**2 for t,y in pt),x
 def G3(b,q,lo):
  if q>1e-9:
-  d=b*b+4*q*lo
-  return(-b+d**.5)/(2*q)if d>=0 and -b+d**.5>=0 else None
+  d=b*b+4*q*lo;s=-b+d**.5
+  return s/(2*q)if d>=0 and s>=0 else None
  return lo/b if b>1e-9 else None
 def W(t,y,lp,th,sg,an,rf):
  n=len(t)
@@ -71,12 +70,12 @@ def W(t,y,lp,th,sg,an,rf):
   if r and r[1][2]>r[1][1]and r[1][2]>0 and r[1][2]*(e-T)>=.5*th and(bs is None or r[0]<bs[0]):bs=(r[0],T,r[1][2])
  if bs is None:return None
  def gr(b,a,c):
-  o=[];Tg=ceil(t[an]-25)
+  o=[];Tg=math.ceil(t[an]-25)
   while Tg<=rf:
-   pn=sum(tt<Tg for tt,_ in pt)
+   pn=sum(t<Tg for t,_ in pt)
    if pn>=4 and len(pt)-pn>=5:
     r=J(pt,Tg,b)
-    if r and r[1][a]>=0 and r[1][c]>=0 and(r[1][a]*(e-Tg)+r[1][c]*(e-Tg)**2)>=.5*th:o.append((r[0],Tg,r[1]))
+    if r and(d:=e-Tg)and r[1][a]>=0 and r[1][c]>=0 and(r[1][a]*d+r[1][c]*d*d)>=.5*th:o.append((r[0],Tg,r[1]))
    Tg+=1
   return o
  def po(o,b,a,c,fc):
@@ -84,14 +83,12 @@ def W(t,y,lp,th,sg,an,rf):
    nf=[f for f in o if f[0]<=1.1*fm];tf=sum(f[1]for f in nf)/len(nf)
    r=J(pt,tf,b)
    if r:
-    lg=G3(r[1][a],r[1][c],g3);cp=18 if lg is None else min(18,lg+4)
-    if rf-tf<=cp:return tf
+    if rf-tf<=min(18,(G3(r[1][a],r[1][c],g3)or 18)+4):return tf
  fl=gr(B3,1,2)
- if(tf:=po(fl,B3,1,2,1.1))is not None:return tf
+ if(tf:=po(fl,B3,1,2,1.1))!=None:return tf
  qd=gr(B4,2,3)
- if(tq:=po(qd,B4,2,3,.85))is not None:return tq
- lg=g3/max(bs[2],.001)
- return bs[1] if rf-bs[1]<=min(18,lg+4) else None
+ if(tq:=po(qd,B4,2,3,.85))!=None:return tq
+ return bs[1]if rf-bs[1]<=min(18,g3/max(bs[2],.001)+4)else None
 def R(ts,ys,tg):
  if len(ts)<5:return None
  r=J(list(zip(ts,ys)),ts[0],lambda u:(1,u,u*u))
@@ -137,17 +134,14 @@ def P(t,y,k,p,th):
   elif d==0 and hi+2<len(y[k:]) and y[k+hi+2]>h:hi+=1;d=1
   else:break
  r=[j for j in range(lo,hi+1)if y[k+j]>h]
- if len(r)<3:return 0
- sp=t[k+r[-1]]-t[k+r[0]]
- return sp>=2 and (len(r)>=4 or sp>=4)
+ return len(r)>=3 and(sp:=t[k+r[-1]]-t[k+r[0]])>=2 and(len(r)>=4 or sp>=4)
 def C(t,y,th,sg):
  n=len(t);b=L(y[:max(6,n-5)]);j=n-1;d=0
  while j>=0:
   if y[j]>b+th:j-=1
   elif d==0 and j>0 and y[j-1]>b+th:d+=1;j-=1
   else:break
- tl=n-1-j
- if 2<=tl<=5:
+ if 2<=n-1-j<=5:
   f=j+1
   if f>0 and t[-1]-.5*(t[f-1]+t[f])<7 and L(y[:f])<L(y[f:])-th:return I,None
  return "no_change",None
@@ -179,24 +173,24 @@ def O(t,y,k,p,q,th,sg,quad=False):
 def K(t,v):
  n=len(t)
  if n==0:return I,None
- y=[log10(x) if x>0 else -6 for x in v]
- a=F(v,t);at=[t[i] for i in range(n) if a[i]];ay=[y[i] for i in range(n) if a[i]]
+ y=[math.log10(x) if x>0 else -6 for x in v]
+ a=F(v,t);at=[x for x,f in zip(t,a)if f];ay=[x for x,f in zip(y,a)if f]
  if len(at)<15 or at[-1]-at[0]<14:return I,None
- kp=G(ay);ct=[at[i] for i in kp];cy=[ay[i] for i in kp]
+ kp=G(ay);ct=[at[i]for i in kp];cy=[ay[i]for i in kp]
  if len(ct)<15 or ct[-1]-ct[0]<14:return I,None
- dy=[abs(cy[i+1]-cy[i]) for i in range(len(cy)-1)];sg=max(.005,1.4826*M(dy)/2**.5);th=max(.07,3.5*sg);m=len(ct)
- cd=list(range(m))
+ dy=[abs(cy[i+1]-cy[i])for i in range(len(cy)-1)];sg=max(.005,1.4826*M(dy)/2**.5);th=max(.07,3.5*sg);m=len(ct)
+ cd=range(m)
  if m>120:
-  st=m/120;cd=sorted(set(int(k*st) for k in range(120)))
+  st=m/120;cd=sorted({int(k*st)for k in range(120)})
  best=None
  for k in cd:
-  py=cy[:k];qt,qy=ct[k:],cy[k:]
+  py=cy[:k];qy=cy[k:]
   if k<6 or m-k<7 or ct[k-1]-ct[0]<10 or ct[-1]-ct[k]<14:continue
   py=py[::max(1,len(py)//250)];qy=qy[::max(1,len(qy)//250)]
   lp=L(py);th3=max(1,len(qy)//3)
   e=L(qy[:th3])-lp;l=L(qy[-th3:])-lp;pk=e
   jp=0
-  if k>=5 and k+5<=m:jp=max(0.,M(cy[k:k+5])-M(cy[k-5:k]))
+  if k>=5 and k+5<=m:jp=max(0,M(cy[k:k+5])-M(cy[k-5:k]))
   sc=max(pk,l)+.5*jp
   if best is None or sc>best[0]:best=(sc,k)
  cc=lambda:C(ct,cy,th,sg)
@@ -217,20 +211,20 @@ def K(t,v):
   return cc()
  if l>=th and fr>=.4 and (l>e+.1 or (sl>0 and sl*(qt[-1]-qt[th3])>.15) or (l>e+.07 and sl>.002)):
   on=oo(True);rf=W(ct,cy,lp,th,sg,an,on)
-  return 'sustained_rise',rf if rf is not None else on
+  return 'sustained_rise',rf if rf!=None else on
  if (e>=th or l>=th) and fr>=.4:
   hy=qy[len(qy)//2:];bk=sum(z<=lp+th for z in hy)
   if bk/len(hy)<.25:
    return 'step_stable',oo()
  return cc()
 def main():
- i=os.getenv("MAKEFUN_INPUT_DIR","/input");o=os.getenv("MAKEFUN_OUTPUT_DIR","/output")
+ g=os.getenv;i=g("MAKEFUN_INPUT_DIR","/input");o=g("MAKEFUN_OUTPUT_DIR","/output")
  os.makedirs(o,exist_ok=True)
  for f in sorted(x for x in os.listdir(i)if x[-3:]=='.in'):
   d=json.load(open(i+'/'+f));t=d["timestamps"];v=d["values"]
   lb,on=K(t,v)
   if lb[0]=='s':
-   on=t[0] if on is None else min(max(on,t[0]),t[-1])
+   on=t[0]if on is None else min(max(on,t[0]),t[-1])
   else:on=None
   json.dump({"label":lb,"onset_time":on},open(o+"/"+f[:-3]+".out","w"))
 main()
