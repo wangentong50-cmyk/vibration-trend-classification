@@ -2,12 +2,14 @@ import json,os
 from math import*
 I='insufficient_data';R1='sustained_rise';R2='step_stable';R3='spike_recovery'
 def M(a):
- s=sorted(a);n=len(s)
- return s[n//2] if n%2 else (s[n//2-1]+s[n//2])/2
+ s=sorted(a);n=len(s);m=n//2
+ return s[m] if n%2 else (s[m-1]+s[m])/2
 def Q(a,p):
- s=sorted(a);n=len(s)
- return s[int(p*(n-1))] if s else 0
-def L(a):return Q(a,.7)
+ s=sorted(a)
+ return s[int(p*(len(s)-1))]if s else 0
+L=lambda a:Q(a,.7)
+def S(y):return [M(y[max(0,i-1):i+2])for i in range(len(y))]
+def D(q):return Q(q,.75)-Q(q,.25)if len(q)>=6 else 0
 def F(v,t):
  n=len(v)
  if n<3:return [1]*n
@@ -24,13 +26,13 @@ def F(v,t):
 def G(y):
  k=[]
  for i in range(len(y)):
-  nb=[y[j] for j in (i-2,i-1,i+1,i+2) if 0<=j<len(y)]
+  nb=y[max(0,i-2):i]+y[i+1:i+3]
   if len(nb)<2:k.append(i);continue
   m=M(nb)
   if abs(y[i]-m)<=.45 or sum(abs(x-m)<.25 for x in nb)<3:k.append(i)
  return k
 def V(A,b):
- n=len(b);A=[r[:]+[b[i]] for i,r in enumerate(A)]
+ n=len(b);A=[r+[b[i]] for i,r in enumerate(A)]
  for c in range(n):
   p=max(range(c,n),key=lambda r:abs(A[r][c]))
   if abs(A[p][c])<1e-12:return None
@@ -42,18 +44,10 @@ def V(A,b):
  for r in range(n-1,-1,-1):x[r]=(A[r][n]-sum(A[r][k]*x[k] for k in range(r+1,n)))/A[r][r]
  return x
 def H(t,y):
- n=len(t)
- if n>150:
-  st=n/150;t=[t[int(k*st)] for k in range(150)];y=[y[int(k*st)] for k in range(150)];n=len(t)
- s=sorted((y[j]-y[i])/(t[j]-t[i]) for i in range(n) for j in range(i+1,n) if t[j]>t[i])
- return M(s) if s else 0
+ return (y[-1]-y[0])/(t[-1]-t[0]) if len(t)>1 and t[-1]>t[0] else 0
 def J(pt,T,bs):
- n=len(bs(0.));S=[[0.]*n for _ in range(n)];Rr=[0.]*n
- for t,y in pt:
-  b=bs(t-T)
-  for r in range(n):
-   Rr[r]+=b[r]*y
-   for c in range(n):S[r][c]+=b[r]*b[c]
+ n=len(bs(0.));B=[bs(t-T)for t,y in pt];Y=[y for t,y in pt]
+ S=[[sum(b[r]*b[c]for b in B)for c in range(n)]for r in range(n)];Rr=[sum(b[r]*y for b,y in zip(B,Y))for r in range(n)]
  x=V(S,Rr)
  if x is None:return None
  return sum((y-sum(x[k]*bs(t-T)[k] for k in range(n)))**2 for t,y in pt),x
@@ -68,7 +62,7 @@ def G3(b,q,lo):
 def W(t,y,lp,th,sg,an,rf):
  n=len(t)
  if n<12 or an<=0:return None
- sm=[M(y[max(0,i-1):i+2]) for i in range(n)]
+ sm=S(y)
  lo=max(t[0],rf-45);hi=min(t[-1],rf+25)
  ix=[i for i in range(n) if lo<=t[i]<=hi]
  if len(ix)<12:return None
@@ -76,7 +70,7 @@ def W(t,y,lp,th,sg,an,rf):
  cd=[t[i] for i in ix if t[an]-25<=t[i]<=rf]
  if not cd:return None
  cd=cd[::max(1,len(cd)//40)]
- pt=[(t[i],sm[i]) for i in ix];bs=None
+ pt=[(t[i],sm[i]) for i in ix];bs=None;g3=max(.03,2*sg)
  for T in cd:
   r=J(pt,T,lambda u:(1,u if u<0 else 0,u if u>=0 else 0))
   if not r:continue
@@ -96,11 +90,11 @@ def W(t,y,lp,th,sg,an,rf):
    Tg+=1
   return out
  fl=grid(lambda u:(1,u if u>=0 else 0,u*u if u>=0 else 0),lambda x,T:x[1]>=0 and x[2]>=0 and (x[1]*(pt[-1][0]-T)+x[2]*(pt[-1][0]-T)**2)>=.5*th)
- if fl and min(f[0] for f in fl)<=1.1*bs[0]:
-  fm=min(f[0] for f in fl);nf=[f for f in fl if f[0]<=1.1*fm];tf=sum(f[1] for f in nf)/len(nf)
+ if fl and(fm:=min(f[0]for f in fl))<=1.1*bs[0]:
+  nf=[f for f in fl if f[0]<=1.1*fm];tf=sum(f[1] for f in nf)/len(nf)
   r=J(pt,tf,lambda u:(1,u if u>=0 else 0,u*u if u>=0 else 0))
   if r:
-   _,x=r;lg=G3(x[1],x[2],max(.03,2*sg));cp=18 if lg is None else min(18,lg+4)
+   _,x=r;lg=G3(x[1],x[2],g3);cp=18 if lg is None else min(18,lg+4)
    if rf-tf<=cp:return tf
  qd=grid(lambda u:(1,u if u<0 else 0,u if u>=0 else 0,u*u if u>=0 else 0),lambda x,T:x[2]>=0 and x[3]>=0 and (x[2]*(pt[-1][0]-T)+x[3]*(pt[-1][0]-T)**2)>=.5*th)
  if qd:
@@ -109,9 +103,9 @@ def W(t,y,lp,th,sg,an,rf):
    nq=[q for q in qd if q[0]<=1.1*qm];tq=sum(q[1] for q in nq)/len(nq)
    r=J(pt,tq,lambda u:(1,u if u<0 else 0,u if u>=0 else 0,u*u if u>=0 else 0))
    if r:
-    _,x=r;lg=G3(x[2],x[3],max(.03,2*sg));cp=18 if lg is None else min(18,lg+4)
+    _,x=r;lg=G3(x[2],x[3],g3);cp=18 if lg is None else min(18,lg+4)
     if rf-tq<=cp:return tq
- lg=max(.03,2*sg)/max(bs[2],.001)
+ lg=g3/max(bs[2],.001)
  return bs[1] if rf-bs[1]<=min(18,lg+4) else None
 def R(ts,ys,tg):
  n=len(ts)
@@ -126,11 +120,11 @@ def R(ts,ys,tg):
  q=d**.5
  return [(-b-q)/(2*c),(-b+q)/(2*c)]
 def A(t,y,k,p,th,sg):
- sm=[M(y[max(0,i-1):i+2]) for i in range(len(y))]
+ sm=S(y)
  pr=y[:k]
- iq=Q(pr,.75)-Q(pr,.25) if len(pr)>=6 else 0
+ iq=D(pr)
  dl=max(th,3.5*sg,iq);a=0
- for i in range(min(k,len(y))):
+ for i in range(k):
   if sm[i]<=p+.5*dl:a=i
  return a
 def E(t,y,lv,th):
@@ -143,7 +137,7 @@ def E(t,y,lv,th):
    elif d==0 and j+1<n and y[j+1]>lv+th:d=1;j+=1
    else:break
   r=[x for x in range(s,j) if y[x]>lv+th]
-  if len(r)>=3 and t[r[-1]]-t[r[0]]>=2 and (len(r)>=4 or t[r[-1]]-t[r[0]]>=4):eps.append((t[r[0]],t[r[-1]]))
+  if len(r)>=3 and (sp:=t[r[-1]]-t[r[0]])>=2 and(len(r)>=4 or sp>=4):eps.append((t[r[0]],t[r[-1]]))
  return eps
 def P(t,y,k,p,th):
  if len(y[k:])<5:return 0
@@ -178,10 +172,10 @@ def C(t,y,th,sg):
  return "no_change",None
 def O(t,y,k,p,q,th,sg,quad=False):
  pr=y[:k]
- iq=Q(pr,.75)-Q(pr,.25) if len(pr)>=6 else 0
+ iq=D(pr)
  cr=max(th,3.5*sg,iq);gp=q-p
- dl=min(cr,.5*gp) if gp>0 else cr;dl=max(dl,.02)
- sm=[M(y[max(0,i-1):i+2]) for i in range(len(y))]
+ dl=max(min(cr,.5*gp)if gp>0 else cr,.02)
+ sm=S(y)
  an=A(t,y,k,p,th,sg);lo=min(dl,max(.03,2*sg))
  for i in range(max(0,an),len(y)-1):
   if sm[i]>=p+lo and sm[i+1]>=p+lo:
@@ -211,7 +205,7 @@ def K(t,v):
  if len(at)<15 or at[-1]-at[0]<14:return I,None
  kp=G(ay);ct=[at[i] for i in kp];cy=[ay[i] for i in kp]
  if len(ct)<15 or ct[-1]-ct[0]<14:return I,None
- dy=[abs(cy[i+1]-cy[i]) for i in range(len(cy)-1)];sg=max(.005,1.4826*M(dy)/1.41421356) if len(cy)>2 else .02;th=max(.07,3.5*sg);m=len(ct)
+ dy=[abs(cy[i+1]-cy[i]) for i in range(len(cy)-1)];sg=max(.005,1.4826*M(dy)/2**.5);th=max(.07,3.5*sg);m=len(ct)
  cd=list(range(m))
  if m>120:
   st=m/120;cd=sorted(set(int(k*st) for k in range(120)))
@@ -220,10 +214,10 @@ def K(t,v):
   pt,py=ct[:k],cy[:k];qt,qy=ct[k:],cy[k:]
   if len(pt)<6 or len(qt)<7 or pt[-1]-pt[0]<10 or qt[-1]-qt[0]<14:continue
   sp=max(1,len(py)//250);py=py[::sp];sq=max(1,len(qy)//250);qy=qy[::sq]
-  lp=L(py);qs=qy;th3=max(1,len(qs)//3)
-  e=L(qs[:th3])-lp;l=L(qs[-th3:])-lp;pk=e
+  lp=L(py);th3=max(1,len(qy)//3)
+  e=L(qy[:th3])-lp;l=L(qy[-th3:])-lp;pk=e
   jp=0
-  if k>=5 and k+5<=len(cy):jp=max(0.,M(cy[k:k+5])-M(cy[k-5:k]))
+  if k>=5 and k+5<=m:jp=max(0.,M(cy[k:k+5])-M(cy[k-5:k]))
   sc=max(pk,l)+.5*jp
   if best is None or sc>best[0]:best=(sc,k)
  if best is None or best[0]<th:return C(ct,cy,th,sg)
@@ -235,7 +229,7 @@ def K(t,v):
  el=sum(1 for z in qy if z>lp+th)
  if el>=3:pk=max(pk,max(M(qy[j:j+5]) for j in range(len(qy)-4))-lp)
  sl=H(qt[th3:],qy[th3:])
- fr=sum(1 for z in qy if z>lp+.5*th)/max(1,len(qy))
+ fr=sum(1 for z in qy if z>lp+.5*th)/len(qy)
  if pk>=th and l<.65*pk:
   if P(ct,cy,k,lp,th) and len(E(ct,cy,lp+max(th,.5*pk),th))<2:
    return R3,O(ct,cy,k,lp,lp+l,th,sg)
@@ -245,17 +239,17 @@ def K(t,v):
   return R1,rf if rf is not None else on
  if (e>=th or l>=th) and fr>=.4:
   hy=qy[len(qy)//2:];bk=sum(1 for z in hy if z<=lp+th)
-  if len(qy)<4 or bk/len(hy)<.25:
+  if bk/len(hy)<.25:
    return R2,O(ct,cy,k,lp,lp+l,th,sg)
  return C(ct,cy,th,sg)
 def main():
- i=os.environ.get("MAKEFUN_INPUT_DIR","/input");o=os.environ.get("MAKEFUN_OUTPUT_DIR","/output")
+ i=os.getenv("MAKEFUN_INPUT_DIR","/input");o=os.getenv("MAKEFUN_OUTPUT_DIR","/output")
  os.makedirs(o,exist_ok=True)
  for f in sorted(x for x in os.listdir(i) if x.endswith(".in")):
-  d=json.load(open(os.path.join(i,f)));t=[float(x) for x in d["timestamps"]];v=[float(x) for x in d["values"]]
+  d=json.load(open(i+'/'+f));t=[float(x) for x in d["timestamps"]];v=[float(x) for x in d["values"]]
   lb,on=K(t,v)
   if lb in (R1,R2,R3):
    on=t[0] if on is None else min(max(on,t[0]),t[-1])
   else:on=None
-  json.dump({"label":lb,"onset_time":on},open(os.path.join(o,f[:-3]+".out"),"w"),separators=(",",":"))
+  json.dump({"label":lb,"onset_time":on},open(o+"/"+f[:-3]+".out","w"),separators=(",",":"))
 main()
