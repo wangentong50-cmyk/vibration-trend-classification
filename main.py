@@ -36,14 +36,15 @@ LABELS = (
 # low-threshold crossing, in days.  The move is also capped by the
 # lag the fitted curve itself implies (lag + 4 days); this ceiling
 # only bites when the fitted early slope is so slow that the implied
-# lag exceeds it.  It was 12 days, which rejected a genuine move of
-# 12.04 days on the slowest accelerating rise in the probe set
-# (initial slope 0.003 dex/day, onset 45, crossing 56): the
-# quadratic fit had the onset right (44.0) but the ceiling threw it
-# away.  15 days keeps ~3 days of headroom over the slowest genuine
-# move observed while still bounding pathological fits; a sweep over
-# 13/14/15/20/no-ceiling changed nothing else in any suite.
-RISE_MOVE_CAP_DAYS = 15.0
+# lag exceeds it.  It was 12 days, then 15: 12 rejected a genuine
+# move of 12.04 days on the slowest accelerating rise in the probe
+# set, and 15 rejected a genuine move of 15.95 days on a fresh-seed
+# accel rise (initial slope 0.002 dex/day, onset 45, crossing 56.45,
+# flat-pre fit 40.5).  18 days keeps ~2 days of headroom over the
+# slowest genuine move observed while still bounding pathological
+# fits; the lag cap is the binding guard for fast rises, and the
+# 20-day root guard in crossing_onset bounds degenerate fits.
+RISE_MOVE_CAP_DAYS = 18.0
 
 
 def median(xs):
@@ -339,7 +340,7 @@ def classify(t, v):
     l = level(post_y[-third:]) - l_pre
     peak = e
     elevated = sum(1 for y in post_y if y > l_pre + thresh)
-    if elevated >= 4:
+    if elevated >= 3:
         win = max(
             median(post_y[j : j + 5]) for j in range(len(post_y) - 4)
         )
@@ -366,7 +367,7 @@ def classify(t, v):
             onset = crossing_onset(ct, cy, k, l_pre, l_pre + l, thresh, sigma)
             return ("spike_recovery", onset)
         return check_tail(ct, cy, thresh, sigma)
-    if l >= thresh and frac >= 0.4 and (l > e + 0.10 or (slope_late * late_span > 0.15 and slope_late > 0)):
+    if l >= thresh and frac >= 0.4 and (l > e + 0.10 or (slope_late * late_span > 0.15 and slope_late > 0) or (l > e + 0.07 and slope_late > 0.002)):
         # Still rising through the end: a sustained rise.
         onset = crossing_onset(ct, cy, k, l_pre, l_pre + l, thresh, sigma,
                                quadratic=True)
@@ -389,8 +390,16 @@ def classify(t, v):
 def spike_episode(t, y, k, l_pre, thresh):
     """True if the elevation in the post is a real spike episode: the
     run of readings above the pre level around the post's highest
-    sustained 5-reading window has at least 4 readings spanning at
-    least 2 days.  Anchoring on the peak window (not on the split k,
+    sustained 5-reading window has at least 3 readings spanning at
+    least 2 days.  Three readings suffice: a spike sampled sparsely
+    can show only three readings above the threshold, and three
+    readings over two or more days with a clear peak is already a
+    genuine multi-reading, multi-day elevation, while a 1-2 reading
+    restart transient still fails.  A 3-reading run must span at
+    least 4 days: a genuine narrow spike's elevation lasts about 5
+    days, while a 2-reading transient plus an adjacent glitch spans
+    only about 2.5 days, so a short 3-reading run is ambiguous and
+    does not count.  Anchoring on the peak window (not on the split k,
     which can sit days before the spike when the search places it
     early) means a spike whose rise was unsampled still counts from
     its observed readings.  A 1-2 reading restart transient fails:
@@ -427,14 +436,17 @@ def spike_episode(t, y, k, l_pre, thresh):
         else:
             break
     run = [j for j in range(lo, hi + 1) if post_y[j] > l_pre + thresh]
-    if len(run) < 4:
+    if len(run) < 3:
         return False
-    return post_t[run[-1]] - post_t[run[0]] >= 2.0
+    span = post_t[run[-1]] - post_t[run[0]]
+    if len(run) == 3 and span < 4.0:
+        return False
+    return span >= 2.0
 
 
 def _episodes(t, y, lvl, thresh):
     """Runs of readings above lvl+thresh (allowing one dip), each with
-    >=4 readings spanning >=2 days. Returns (start, end) time pairs."""
+    >=3 readings spanning >=2 days. Returns (start, end) time pairs."""
     eps = []
     j = 0
     n = len(t)
@@ -455,7 +467,7 @@ def _episodes(t, y, lvl, thresh):
             else:
                 break
         run = [x for x in range(start, j) if y[x] > lvl + thresh]
-        if len(run) >= 4 and t[run[-1]] - t[run[0]] >= 2.0:
+        if len(run) >= 3 and t[run[-1]] - t[run[0]] >= 2.0 and (len(run) >= 4 or t[run[-1]] - t[run[0]] >= 4.0):
             eps.append((t[run[0]], t[run[-1]]))
     return eps
 
@@ -676,6 +688,49 @@ def _quad_fit(pts, T, thresh):
     return sse, b2q, q
 
 
+def _flat_quad_fit(pts, T, thresh):
+    """Flat-baseline quadratic-post fit at breakpoint T.
+
+    y = c before T, y = c + b2*u + q*u^2 after T (u = t - T).
+    Unlike _quad_fit, the pre slope is fixed at zero: the baseline is
+    flat (the generator's baselines are flat up to +-0.02 dex cycles
+    and slow wander), so a free pre slope lets a late breakpoint hide
+    the slow start of a rise inside the baseline and makes the SSE
+    profile fall monotonically toward late T.  With a flat pre the
+    profile develops a real minimum near the true onset: a breakpoint
+    placed late forces the flat line through the slow rise (residuals
+    grow), and one placed early forces the quadratic through flat
+    baseline (residuals grow the other way).  Returns (sse, b2, q) or
+    None when singular or failing the guards (post slope and curvature
+    non-negative, post segment rising clearly above the baseline)."""
+    S3 = [[0.0] * 3 for _ in range(3)]
+    R3 = [0.0] * 3
+    for t, y in pts:
+        u = t - T
+        basis = (1.0,
+                 u if u >= 0 else 0.0,
+                 u * u if u >= 0 else 0.0)
+        for r in range(3):
+            R3[r] += basis[r] * y
+            for cc in range(3):
+                S3[r][cc] += basis[r] * basis[cc]
+    sol = _solve3(S3, R3)
+    if sol is None:
+        return None
+    c3, b2q, q = sol
+    if b2q < 0 or q < 0:
+        return None
+    span = pts[-1][0] - T
+    if b2q * span + q * span * span < 0.5 * thresh:
+        return None
+    sse = 0.0
+    for t, y in pts:
+        u = t - T
+        fit = c3 + (b2q * u + q * u * u if u >= 0 else 0.0)
+        sse += (y - fit) * (y - fit)
+    return sse, b2q, q
+
+
 def rise_onset(ct, cy, l_pre, thresh, sigma, anchor, t_ref):
     """Onset of a sustained rise from a continuous two-line fit.
 
@@ -789,6 +844,42 @@ def rise_onset(ct, cy, l_pre, thresh, sigma, anchor, t_ref):
             if r is not None:
                 quad.append((r[0], float(Tg), r[1], r[2]))
         Tg += 1.0
+    # Flat-baseline quadratic-post fit on the same 1-day grid.  The
+    # free-pre models below are late-biased on slow-start rises: a
+    # late breakpoint lets the pre slope absorb the slow start, so
+    # their SSE falls monotonically toward late T and the argmin (or
+    # its centroid) lands 5-9 days late on fresh seeds.  The flat-pre
+    # fit cannot hide the slow start in the baseline, so its valley
+    # centres on the true onset; its centroid is the estimate.  It
+    # wins whenever it exists, fits at least nearly as well as the
+    # two-line model (its SSE at most 1.10x the two-line minimum --
+    # a concave slowing rise fits a convex quadratic badly, fmin/best
+    # 1.30-1.62 on the synth slowing cases, so the gate keeps those
+    # on the free-pre path), and passes the same move cap (lag from
+    # its own fitted curve at the centroid); otherwise fall through
+    # to the free-pre models below.
+    flat = []
+    Tg = math.ceil(ct[anchor] - 25.0)
+    while Tg <= t_ref:
+        pre_n = sum(1 for tt, _ in pts if tt < Tg)
+        post_n = sum(1 for tt, _ in pts if tt >= Tg)
+        if pre_n >= 4 and post_n >= 5:
+            r = _flat_quad_fit(pts, Tg, thresh)
+            if r is not None:
+                flat.append((r[0], float(Tg), r[1], r[2]))
+        Tg += 1.0
+    if flat and min(f[0] for f in flat) <= 1.10 * best[0]:
+        fmin = min(f[0] for f in flat)
+        near_f = [f for f in flat if f[0] <= 1.10 * fmin]
+        tf = sum(f[1] for f in near_f) / len(near_f)
+        refit_f = _flat_quad_fit(pts, tf, thresh)
+        if refit_f is not None:
+            _, b2f, qf = refit_f
+            low = max(0.03, 2.0 * sigma)
+            lag_f = _quad_lag(b2f, qf, low)
+            cap_f = min(RISE_MOVE_CAP_DAYS, lag_f + 4.0) if lag_f is not None else RISE_MOVE_CAP_DAYS
+            if t_ref - tf <= cap_f:
+                return tf
     if quad:
         qmin = min(q[0] for q in quad)
         if qmin <= 0.85 * best[0]:
